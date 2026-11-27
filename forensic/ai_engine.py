@@ -5,9 +5,8 @@ import time
 from forensic.logger import log
 from server import runtime
 
-ULTRA_MODEL = "qwen2.5:14b"
-BEST_MODEL = "qwen2.5:7b"
-FAST_MODEL = "llama3.2:3b"
+# I modelli disponibili e quello predefinito sono definiti in server/runtime.py (MODEL_CATALOG)
+BEST_MODEL = runtime.DEFAULT_MODEL
 
 
 
@@ -26,64 +25,22 @@ def caratteri_per_contesto(model: str, riserva_token: int) -> int:
     return max(4000, int((runtime.context_budget(model) - riserva_token) * 2.6))
 
 
+def _extra(model):
+    from server import runtime
+    return runtime.chat_extra(model)
+
+
 def _client():
     return runtime.client()
 
 
-def get_available_models() -> dict:
-    """
-    Rileva quali modelli sono installati localmente in Ollama.
-    Restituisce un dizionario con la disponibilità di 14B, 7B e 3B.
-    """
-    try:
-        nomi = runtime.installed_models()
-        nomi_puliti = [str(n).lower() for n in nomi if n]
-
-        ha_14b = any("14b" in n for n in nomi_puliti)
-        ha_7b = any("7b" in n for n in nomi_puliti)
-        ha_3b = any("3b" in n for n in nomi_puliti)
-
-        nome_14b = next((n for n in nomi if "14b" in str(n).lower()), ULTRA_MODEL)
-        nome_7b = next((n for n in nomi if "7b" in str(n).lower()), BEST_MODEL)
-        nome_3b = next((n for n in nomi if "3b" in str(n).lower()), FAST_MODEL)
-
-        return {
-            "has_14b": ha_14b,
-            "has_7b": ha_7b,
-            "has_3b": ha_3b,
-            "name_14b": nome_14b,
-            "name_7b": nome_7b,
-            "name_3b": nome_3b,
-            "all_models": nomi,
-        }
-    except Exception as e:
-        log.warning(f"Errore lettura modelli Ollama: {e}")
-        return {
-            "has_14b": False,
-            "has_7b": True,
-            "has_3b": True,
-            "name_14b": ULTRA_MODEL,
-            "name_7b": BEST_MODEL,
-            "name_3b": FAST_MODEL,
-            "all_models": [],
-        }
-
-
 def get_active_model() -> str:
+    """Modello predefinito: lo stesso dell'interfaccia (scelto in base alla RAM, vedi runtime.recommended_model)."""
     try:
-        disponibili = get_available_models()
-        if disponibili["has_14b"]:
-            return disponibili["name_14b"]
-        if disponibili["has_7b"]:
-            return disponibili["name_7b"]
-        if disponibili["has_3b"]:
-            return disponibili["name_3b"]
-        if disponibili["all_models"] and disponibili["all_models"][0]:
-            return disponibili["all_models"][0]
+        return runtime.recommended_model(runtime.installed_models())
     except Exception as e:
         log.warning(f"Impossibile elencare i modelli da Ollama ({e}). Fallback su {BEST_MODEL}")
-
-    return BEST_MODEL
+        return BEST_MODEL
 
 
 def _chiudi_e_ripara_json(testo: str) -> dict:
@@ -190,6 +147,7 @@ Testo del documento:
         t0 = time.time()
         stream = _client().chat(
             model=model,
+            **_extra(model),
             messages=[{"role": "user", "content": prompt}],
             format="json",
             stream=True,
@@ -412,6 +370,7 @@ Redigi la relazione con prosa autorevole, peritale, analitica ed esaustiva, evit
     try:
         stream = _client().chat(
             model=model,
+            **_extra(model),
             messages=[{"role": "user", "content": prompt}],
             stream=True,
             options=_opzioni(model, temperature=0.2, top_p=0.9, num_predict=MAX_TOKENS_DOSSIER, repeat_penalty=1.15),
@@ -509,6 +468,7 @@ Sii rigoroso, cita espressamente le fonti e i collegamenti tra documenti diversi
         t0 = time.time()
         stream = _client().chat(
             model=model,
+            **_extra(model),
             messages=[{"role": "user", "content": prompt}],
             stream=True,
             options=_opzioni(model, temperature=0.1, num_predict=MAX_TOKENS_DEDUZIONE, repeat_penalty=1.15),

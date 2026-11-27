@@ -75,7 +75,7 @@ def process_document(fid: str, doc_id: str, src: str, job_id: str | None = None,
     ext = os.path.splitext(src)[1].lower()
 
     def step(frac, msg):
-        store.update_doc(fid, doc_id, stato="elaborazione", messaggio=msg)
+        store.update_doc(fid, doc_id, stato="elaborazione", messaggio=msg, progresso=round(frac, 3))
         if job_id:
             jobs.progress(job_id, base + weight * frac, f"{nome} · {msg}")
             jobs.log(job_id, f"  {msg}")
@@ -128,16 +128,29 @@ def process_document(fid: str, doc_id: str, src: str, job_id: str | None = None,
                     raise conv_err
             if pdf:
                 pages = _pdf_pages(pdf)
-                vuote = [p["n"] for p in pages if len(p["text"]) < MIN_CHARS_PAGE]
+                vuote = ocr_processor.pagine_da_ocr(pdf, MIN_CHARS_PAGE)   # anche scansioni con timbro di testo
                 if vuote and ocr_processor.is_available():
-                    step(0.3, f"OCR italiano su {len(vuote)} pagine")
+                    # avviso esplicito: il PDF non è (tutto) leggibile così com'è → OCR con il motore di Pdf50
+                    avviso = (f"PDF non leggibile in {len(vuote)} pagine su {len(pages)} (scansioni, anche con timbro "
+                              f"di testo, o caratteri illeggibili): OCR italiano in corso con il motore di Pdf50")
+                    step(0.3, avviso)
+                    if job_id:
+                        jobs.log(job_id, f"  ⚠ {nome}: {avviso}", "warning")
+                    store.update_doc(fid, doc_id, pagine_ocr=len(vuote))
                     out = os.path.join(tmp, "ocr.pdf")
                     with _ocr_lock:
                         try:
-                            ocr_processor.apply_ocr(pdf, out)
+                            ocr_processor.apply_ocr(
+                                pdf, out, on_progress=lambda f, m: (
+                                    store.update_doc(fid, doc_id, messaggio=m, progresso=round(0.3 + 0.45 * f, 3)),
+                                    job_id and jobs.progress(job_id, base + weight * (0.3 + 0.45 * f), f"{nome} · {m}")))
                             pdf, ocr_done = out, True
-                        except Exception:
-                            pass
+                            if job_id:
+                                jobs.log(job_id, f"  ✓ OCR completato: {len(vuote)} pagine rese leggibili", "success")
+                        except Exception as e:
+                            if job_id:
+                                jobs.log(job_id, f"  ✗ OCR non riuscito ({e}): {len(vuote)} pagine non saranno "
+                                                 f"ricercabili", "error")
                     pages = _pdf_pages(pdf)
                 shutil.copy2(pdf, ddir / "documento.pdf")
                 pdf_ok = True
@@ -151,7 +164,7 @@ def process_document(fid: str, doc_id: str, src: str, job_id: str | None = None,
 
         if job_id:
             if ocr_done:
-                jobs.log(job_id, "  ✓ OCR italiano applicato", "success")
+                pass   # il dettaglio dell'OCR è già nel log (pagine rese leggibili)
             if vuote:
                 jobs.log(job_id, f"  ⚠ Pagine senza testo leggibile: {', '.join(map(str, vuote[:30]))}"
                          + (" …" if len(vuote) > 30 else ""), "warning")

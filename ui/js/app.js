@@ -10,10 +10,21 @@ const fmtInt = (n) => Number(n || 0).toLocaleString('it-IT');
 const fmtEuro = (n) => '€ ' + Number(n || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const icon = (name, cls = '') => `<span class="ms ${cls}">${name}</span>`;
 const pct = (f) => `${Math.max(0, Math.min(100, Math.round((f || 0) * 100)))}%`;
-/** Barra di avanzamento con percentuale (1%) e messaggio: usata da tutte le elaborazioni */
+/** Tempo rimanente stimato dall'andamento reale: elapsed·(1−f)/f, mostrato accanto alla percentuale */
+const _t0 = new Map();
+const etaText = (id, frac) => {
+  if (!_t0.has(id) || frac < 0.05) _t0.set(id, Date.now());
+  const el = (Date.now() - _t0.get(id)) / 1000;
+  if (frac < 0.05 || frac >= 0.995 || el < 10) return '';
+  const s = el * (1 - frac) / frac;
+  if (s < 60) return ' · meno di 1 min';
+  if (s < 5400) return ` · ~${Math.round(s / 60)} min`;
+  return ` · ~${(s / 3600).toFixed(1).replace('.', ',')} ore`;
+};
+/** Barra di avanzamento con percentuale (1%), tempo rimanente e messaggio: usata da tutte le elaborazioni */
 const progressBlock = (id, label, frac = 0, msg = '', actions = '') => `
   <div class="pblock" id="${id}">
-    <div class="pblock-head"><span class="pblock-label">${esc(label)}</span><span class="pblock-pct" data-pct>${pct(frac)}</span></div>
+    <div class="pblock-head"><span class="pblock-label">${esc(label)}</span><span class="pblock-pct" data-pct>${pct(frac)}${etaText(id, frac)}</span></div>
     <div class="progress"><div data-bar style="width:${pct(frac)}"></div></div>
     <div class="pblock-foot"><span class="pblock-msg" data-msg>${esc(msg)}</span>${actions}</div>
   </div>`;
@@ -21,7 +32,7 @@ const setProgress = (el, frac, msg) => {
   if (!el) return;
   const p = pct(frac);
   const bar = el.querySelector('[data-bar]'); if (bar) bar.style.width = p;
-  const t = el.querySelector('[data-pct]'); if (t) t.textContent = p;
+  const t = el.querySelector('[data-pct]'); if (t) t.textContent = p + (el.id ? etaText(el.id, frac) : '');
   if (msg !== undefined) { const m = el.querySelector('[data-msg]'); if (m) m.textContent = msg; }
 };
 
@@ -211,7 +222,7 @@ const FT = {
         <div class="faint" style="font-size:11.5px">${esc(m.desc || '')}</div></span>
       </button>`).join('');
     const pop = this.popover(anchor, `<div class="menu-head">Modello IA locale · ${this.ramGb || '?'} GB RAM</div>${items}
-      <div class="menu-sep"></div><div style="padding:4px 10px 6px;font-size:11.5px" class="faint">Usato da Ricerca e Forensic AI. Tutto resta sul Mac.</div>`, 'right');
+      <div class="menu-sep"></div><div style="padding:4px 10px 6px;font-size:11.5px" class="faint">Usato da Chat Offline e Forensic AI. Tutto resta sul Mac.</div>`, 'right');
     $$('.menu-item', pop).forEach(b => b.addEventListener('click', () => { this.setModel(b.dataset.id); this.closePopover(); }));
   },
 
@@ -314,7 +325,7 @@ const FT = {
     if (d.stato === 'errore') return `<span class="ms st-err" title="${esc(d.messaggio)}">error</span>`;
     if (d.stato === 'avviso') return `<span class="ms st-warn" title="${esc(d.messaggio)}">warning</span>`;
     return d.analizzato ? `<span class="ms st-ok fill" title="Indicizzato e analizzato da Forensic AI">verified</span>`
-      : `<span class="ms st-ok" title="Pronto per Ricerca">check_circle</span>`;
+      : `<span class="ms st-ok" title="Pronto per Chat Offline">check_circle</span>`;
   },
 
   renderDocs() {
@@ -325,16 +336,22 @@ const FT = {
     if (!tot) {
       list.innerHTML = `<div class="sb-empty">${icon('folder_open', 'xxl')}
         <p style="color:var(--label-2);font-weight:500">Il fascicolo è vuoto</p>
-        <p>Trascina qui file o cartelle dal Finder, oppure usa i pulsanti qui sopra. Saranno disponibili in Ricerca e Forensic AI.</p></div>`;
+        <p>Trascina qui file o cartelle dal Finder, oppure usa i pulsanti qui sopra. Saranno disponibili in Chat Offline e Forensic AI.</p></div>`;
     } else {
       list.innerHTML = docs.map(d => {
         const [cls, ic] = this.docType(d.estensione);
         let meta;
-        if (['in_coda', 'elaborazione', 'indicizzazione'].includes(d.stato)) meta = esc(d.messaggio);
+        if (['in_coda', 'elaborazione', 'indicizzazione'].includes(d.stato)) {
+          // barra del singolo documento: si vede anche se il lavoro non è partito da questa finestra
+          const p = typeof d.progresso === 'number' ? d.progresso : null;
+          meta = `<div class="doc-prog"><span class="doc-prog-txt">${esc(d.messaggio || 'In coda')}</span>`
+            + (p !== null ? `<span class="doc-prog-pct">${pct(p)}</span>` : '<span class="spinner" style="width:10px;height:10px;border-width:1.5px"></span>')
+            + `</div><div class="mini-bar"><span style="width:${p !== null ? Math.max(1, Math.round(p * 100)) : 0}%"></span></div>`;
+        }
         else if (d.stato === 'errore') meta = `<span class="st-err">${esc(d.messaggio)}</span>`;
         else {
           const bits = [`${d.pagine} ${d.pagine === 1 ? 'pag.' : 'pag.'}`];
-          if (d.ocr) bits.push('OCR');
+          if (d.ocr) bits.push(d.pagine_ocr ? `OCR su ${d.pagine_ocr} pag.` : 'OCR');
           if (d.firmato) bits.push('firmato');
           if ((d.pagine_senza_testo || []).length) bits.push(`${d.pagine_senza_testo.length} senza testo`);
           meta = bits.join(' · ');
@@ -468,10 +485,13 @@ const FT = {
         $('#activity-txt').textContent = r.jobs.length > 1 ? `${r.jobs.length} attività` : pct(j.progress);
         act.title = `${full} — clic per i dettagli`;
       } else act.classList.add('hidden');
-      if (r.jobs.some(j => j.kind === 'ingest' || j.kind === 'index' || j.kind === 'pdf')) this.refreshDocs();
+      // aggiorna l'elenco anche se l'elaborazione non è partita da questa finestra: basta un documento non ancora pronto
+      const inCorso = (this.docs || []).some(d => ['in_coda', 'elaborazione', 'indicizzazione'].includes(d.stato));
+      if (inCorso || r.jobs.some(j => j.kind === 'ingest' || j.kind === 'index' || j.kind === 'eventi' || j.kind === 'riassunti' || j.kind === 'pdf')) this.refreshDocs();
       this.renderSidebarJobs(r.jobs.filter(j => j.kind === 'ingest' || j.kind === 'index'));
     } catch (e) { /* server in avvio */ }
-    setTimeout(() => this.pollJobs(), (this.jobs && this.jobs.length) ? 1500 : 4000);
+    const attivo = (this.jobs && this.jobs.length) || (this.docs || []).some(d => ['in_coda', 'elaborazione', 'indicizzazione'].includes(d.stato));
+    setTimeout(() => this.pollJobs(), attivo ? 1500 : 4000);
   },
   renderSidebarJobs(list) {
     const box = $('#sb-jobs');

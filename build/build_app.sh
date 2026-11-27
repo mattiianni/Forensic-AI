@@ -4,7 +4,7 @@
 #   ./build/build_app.sh            → dist/Forensic Tools.app
 #   ./build/build_app.sh --zip      → anche ~/Desktop/Forensic_Tools.zip
 # Prerequisiti (una tantum): ~/.ft-build/py-aarch64/python con requirements.txt installati,
-# ~/.ft-build/tools-arm64 (build/bundle_tools.py), models/ e lib/Ollama.app nel repository.
+# ~/.ft-build/tools-arm64 (build/bundle_tools.py), models/ e lib/ollama nel repository.
 # ==============================================================================
 set -euo pipefail
 
@@ -12,7 +12,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$HOME/.ft-build"
 PY="$BUILD/py-aarch64/python"
 TOOLS="$BUILD/tools-arm64"
-OLLAMA_RES="$REPO/lib/Ollama.app/Contents/Resources"
+OLLAMA_RES="$REPO/lib/ollama"
 APP="$REPO/dist/Forensic Tools.app"
 VERSION="1.0.0"
 
@@ -77,7 +77,8 @@ step "Modelli IA (cloni APFS: nessuno spazio aggiuntivo)"
 cp -cR "$REPO/models" "$APP/Contents/Resources/models"
 
 step "Firma ad-hoc"
-find "$APP/Contents/Resources" -type f \( -name '*.dylib' -o -name '*.so' \) -exec codesign -f -s - {} \; 2>/dev/null || true
+# le librerie di Ollama mantengono la firma originale: il binario ha il runtime protetto e rifiuta librerie firmate da altri
+find "$APP/Contents/Resources" -path "$APP/Contents/Resources/ollama" -prune -o -type f \( -name '*.dylib' -o -name '*.so' \) -exec codesign -f -s - {} \; 2>/dev/null || true
 codesign --force --deep -s - "$APP"
 xattr -cr "$APP" 2>/dev/null || true
 

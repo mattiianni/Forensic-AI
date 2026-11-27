@@ -128,9 +128,22 @@ def _convert_and_ocr(
 
         progress(i + 1, total_conv, item['name'], 'OCR Italiano', step_ocr)
         log(f'[{i+1}/{total_conv}] OCR: {item["name"]}')
+        try:
+            n_ocr = len(ocr_processor.pagine_da_ocr(item['path']))
+        except Exception:
+            n_ocr = 0
+        if n_ocr:
+            log(f'  ⚠ PDF non leggibile in {n_ocr} pagine (scansioni, anche con timbro di testo, o caratteri '
+                f'illeggibili): OCR italiano in corso', 'warning')
+        else:
+            log('  Tutte le pagine hanno già testo leggibile: OCR non necessario')
 
         try:
-            ocr_processor.apply_ocr(item['path'], ocr_out)
+            def _avanz(f, m, i=i, item=item):
+                jobs.emit(job_id, {'type': 'progress', 'step': step_ocr, 'current': i + 1, 'total': total_conv,
+                                   'file': item['name'], 'operation': m,
+                                   'percent': int((i + f) / total_conv * 100) if total_conv else 0})
+            ocr_processor.apply_ocr(item['path'], ocr_out, on_progress=_avanz)
             log(f'  ✓ OCR applicato')
         except Exception as e:
             shutil.copy2(item['path'], ocr_out)

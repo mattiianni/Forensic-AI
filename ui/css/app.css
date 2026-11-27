@@ -584,3 +584,10 @@ table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
   .area-tab .area-sub { display: none; }
   .brand-name { font-size: 22px; }
 }
+
+/* Avanzamento del singolo documento nella barra laterale */
+.doc-prog { display: flex; align-items: center; gap: 6px; }
+.doc-prog-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-prog-pct { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.mini-bar { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; }
+.mini-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .4s ease; }

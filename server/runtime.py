@@ -60,7 +60,7 @@ def tools_dir() -> Path | None:
 def ollama_bin() -> Path | None:
     candidates = [
         RES_DIR / "ollama" / "ollama",
-        APP_DIR / "lib" / "Ollama.app" / "Contents" / "Resources" / "ollama",
+        APP_DIR / "lib" / "ollama" / "ollama",
     ]
     for c in candidates:
         if c.is_file():
@@ -98,6 +98,9 @@ def _write_fontconfig(tools: Path) -> Path:
 def setup_environment() -> dict:
     """Configura PATH e variabili per tesseract, ghostscript, pango, ollama."""
     info = {"tools": None}
+    # ocrmypdf lancia un Tesseract per core: ognuno deve usare un solo thread (più veloce, niente avvisi OMP)
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     tools = tools_dir()
     if tools:
         info["tools"] = str(tools)
@@ -137,31 +140,34 @@ def cpu_name() -> str:
         return ARCH
 
 
+# Due modelli generativi (prove sul fascicolo reale su Mac M1 Pro 16 GB, novembre 2026):
+#  · Gemma 4 12B  → predefinito: ~30 s a domanda, mai date o cariche attribuite al fatto sbagliato;
+#  · Ternary Bonsai 2.5 27B (PrismML, Apache 2.0, ternario ~1,76 bit/peso, ~8,7 GB in memoria) → «approfondita»:
+#    ragionamento più forte ma 2-3 minuti a domanda (lettura del prompt ~70 token/s con l'Ollama incluso).
+# Bonsai gira sull'Ollama incluso (Q2_0, motore llama.cpp); il modello è creato da build/install_bonsai.sh.
+# embeddinggemma (non generativo) serve solo alla ricerca semantica.
+DEFAULT_MODEL = "gemma4:12b"
+BONSAI_MODEL = "ternary-bonsai:27b"
 MODEL_CATALOG = [
     # id, etichetta, descrizione, RAM minima consigliata (GB)
-    {"id": "qwen2.5:14b", "label": "Qwen 2.5 14B", "desc": "Massima qualità · consigliato", "min_ram": 15},
-    {"id": "qwen2.5:7b", "label": "Qwen 2.5 7B", "desc": "Più rapido · meno preciso", "min_ram": 8},
-    {"id": "llama3.2:3b", "label": "Llama 3.2 3B", "desc": "Rapido · leggero", "min_ram": 0},
+    {"id": DEFAULT_MODEL, "label": "Gemma 4 12B", "desc": "Veloce e preciso · consigliato (~30 s a risposta)", "min_ram": 15},
+    {"id": BONSAI_MODEL, "label": "Ternary Bonsai 27B", "desc": "Approfondito · molto più lento (2-3 min a risposta)", "min_ram": 15},
 ]
 
 
 def recommended_model(installed: list[str]) -> str:
-    ram = ram_gb()
-    for m in MODEL_CATALOG:
-        if ram >= m["min_ram"] and m["id"] in installed:
-            return m["id"]
+    if DEFAULT_MODEL in installed:
+        return DEFAULT_MODEL
     chat = [n for n in installed if "embed" not in n]
-    return chat[0] if chat else "qwen2.5:7b"
+    return chat[0] if chat else DEFAULT_MODEL
 
 
 def context_budget(model: str) -> int:
-    """num_ctx prudente per evitare swap: dipende da RAM e dimensione del modello."""
+    """num_ctx prudente per evitare swap su Mac da 16 GB (Bonsai ~8,7 GB a 12k); con più RAM si può allargare."""
     ram = ram_gb()
-    if "14b" in model:
-        return 8192 if ram < 30 else 16384
-    if "7b" in model:
-        return 8192 if ram < 14 else 12288
-    return 8192
+    if "bonsai" in model:
+        return 12288 if ram < 24 else 32768
+    return 8192 if ram < 24 else 16384
 
 
 def cpu_threads() -> int | None:
@@ -248,6 +254,24 @@ def installed_models() -> list[str]:
 def client():
     import ollama
     return ollama.Client(host=f"http://{OLLAMA_HOST}")
+
+
+_caps: dict[str, list[str]] = {}
+
+
+def capabilities(model: str) -> list[str]:
+    if model not in _caps:
+        try:
+            r = client().show(model)
+            _caps[model] = list(getattr(r, "capabilities", None) or r.get("capabilities") or [])
+        except Exception:
+            return []
+    return _caps[model]
+
+
+def chat_extra(model: str) -> dict:
+    """Bonsai ragiona di default: niente pensiero visibile nella risposta (più rapido, formato stabile)."""
+    return {"think": False} if "thinking" in capabilities(model) else {}
 
 
 def system_status() -> dict:

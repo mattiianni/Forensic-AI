@@ -112,7 +112,66 @@ def _find_ghostscript() -> str:
     return None
 
 
-def apply_ocr(input_pdf: str, output_pdf: str, language: str = 'ita') -> bool:
+_STOP_TESTO = set("di e il la le del della dei delle che per in a al alla da con non è sono un una su nel nella lo "
+                  "gli si ai dal the of and to is for on with by as are this that from".split())
+
+
+def testo_illeggibile(t: str) -> bool:
+    """
+    Strato di testo «spazzatura» (font con codifica errata, es. «VFDGt HQWUR» = «scad. entro»):
+    il PDF sembra avere testo ma non è leggibile, quindi serve l'OCR.
+    """
+    import re
+    toks = re.findall(r"\S+", t)
+    if len(toks) < 40:
+        return False
+    parole = [w.strip(".,;:()\"'’").lower() for w in toks]
+    parole = [w for w in parole if re.fullmatch(r"[a-zàèéìòù]+", w)]
+    stop = sum(w in _STOP_TESTO for w in parole) / max(1, len(parole))
+    strani = sum(bool(re.search(r"[a-z][A-Z]|[A-Za-z]\d[A-Za-z]|\d[a-z]", x)) for x in toks) / len(toks)
+    return stop < 0.03 or strani > 0.15
+
+
+def pagine_da_ocr(pdf_path: str, min_chars: int = 40, max_chars_scansione: int = 1500,
+                  copertura_min: float = 0.5) -> list:
+    """
+    Pagine (numerate da 1) che hanno bisogno dell'OCR:
+    - pagine senza testo (meno di min_chars caratteri);
+    - pagine con testo illeggibile (font con codifica errata, vedi testo_illeggibile);
+    - scansioni con un timbro o un'intestazione digitale sopra: un'immagine copre gran parte della pagina
+      e il testo è poco. Esempio tipico: visure e atti del Registro Imprese, dove il timbro
+      «Archivio Ufficiale delle C.C.I.A.A.» è testo vero ma il contenuto è un'immagine.
+      L'opzione skip_text di ocrmypdf le saltava, lasciandone il contenuto illeggibile.
+    """
+    try:
+        import fitz
+        fitz.TOOLS.mupdf_display_errors(False)
+    except Exception:
+        return []
+    out = []
+    with fitz.open(pdf_path) as doc:
+        for i, page in enumerate(doc):
+            testo = page.get_text()
+            chars = len(testo.strip())
+            if chars < min_chars or testo_illeggibile(testo):
+                out.append(i + 1)
+                continue
+            if chars >= max_chars_scansione:
+                continue
+            area = page.rect.width * page.rect.height or 1
+            coperta = 0.0
+            for img in page.get_images(full=True):
+                try:
+                    for r in page.get_image_rects(img[0]):
+                        coperta += (r & page.rect).width * (r & page.rect).height
+                except Exception:
+                    pass
+            if coperta / area >= copertura_min:
+                out.append(i + 1)
+    return out
+
+
+def apply_ocr(input_pdf: str, output_pdf: str, language: str = 'ita', on_progress=None) -> bool:
     """
     Applica OCR al PDF specificato e salva il risultato.
     - Se Tesseract non è installato: copia il file senza OCR e solleva RuntimeError.
@@ -170,13 +229,25 @@ def apply_ocr(input_pdf: str, output_pdf: str, language: str = 'ita') -> bool:
     try:
         import ocrmypdf
 
+        from core import ocr_progress
+        ocr_progress.CALLBACK = on_progress
+        pagine = pagine_da_ocr(input_pdf)
+        if on_progress:
+            on_progress(0.0, f"OCR italiano su {len(pagine)} pagine" if pagine else "Nessuna pagina da OCR")
+        if not pagine:                  # tutte le pagine hanno già testo vero: niente da fare
+            shutil.copy2(input_pdf, output_pdf)
+            return True
         ocrmypdf.ocr(
             input_pdf,
             output_pdf,
             language=language,
-            skip_text=True,          # salta pagine che hanno già testo (molto più veloce)
+            # OCR forzato SOLO sulle pagine che ne hanno bisogno (anche se hanno un timbro di testo);
+            # le pagine con testo vero restano intatte
+            force_ocr=True,
+            pages=",".join(str(n) for n in pagine),
             optimize=optimize,
-            progress_bar=False,
+            progress_bar=True,              # l'avanzamento va al plugin ocr_progress (mai su stdout)
+            plugins=['core.ocr_progress'],   # per nome: stesso modulo (e stessa CALLBACK) importato qui sopra
             invalidate_digital_signatures=True,
             jobs=os.cpu_count() or 2,  # parallelizza su tutti i core disponibili
             tesseract_timeout=60,    # max 60s per pagina, poi la salta

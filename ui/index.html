@@ -25,8 +25,8 @@
         <span><span class="area-title">PDF</span><span class="area-sub">Converti · OCR · riduci · esporta</span></span>
       </button>
       <button class="area-tab" data-area="ricerca" role="tab" title="⌘2">
-        <span class="area-ico"><span class="ms">manage_search</span></span>
-        <span><span class="area-title">Ricerca</span><span class="area-sub">Risposte precise dai documenti</span></span>
+        <span class="area-ico"><span class="ms">chat</span></span>
+        <span><span class="area-title">Chat Offline</span><span class="area-sub">Conversa e analizza i tuoi documenti</span></span>
       </button>
       <button class="area-tab" data-area="forensic" role="tab" title="⌘3">
         <span class="area-ico"><span class="ms">hub</span></span>
@@ -183,13 +183,13 @@
               </div>
 
               <div class="start-row" style="margin-bottom:-8px">
-                <label class="check-row grow" id="ocr-row" title="Rende ricercabile il testo delle scansioni: consigliato, semplifica il lavoro del modello offline in Ricerca e Forensic AI">
+                <label class="check-row grow" id="ocr-row" title="Rende ricercabile il testo delle scansioni: consigliato, semplifica il lavoro del modello offline in Chat Offline e Forensic AI">
                   <span class="switch"><input type="checkbox" id="apply-ocr" checked><span></span></span>
                   <span>Applica OCR italiano <span class="badge-rec">consigliato</span> <span class="faint" style="font-size:12px">· spento: i documenti vengono uniti così come sono</span></span>
                 </label>
               </div>
               <div class="start-row">
-                <label class="check-row grow" id="add-fascicolo-row" title="I file convertiti e passati all'OCR vengono aggiunti al fascicolo, pronti per Ricerca e Forensic AI">
+                <label class="check-row grow" id="add-fascicolo-row" title="I file convertiti e passati all'OCR vengono aggiunti al fascicolo, pronti per Chat Offline e Forensic AI">
                   <span class="switch"><input type="checkbox" id="add-to-fascicolo" checked><span></span></span>
                   <span>Aggiungi i documenti anche al fascicolo <strong id="add-fascicolo-name"></strong></span>
                 </label>
@@ -286,22 +286,37 @@
         </div>
       </section>
 
-      <!-- ══ AREA RICERCA ══════════════════════════════════════════════════ -->
+      <!-- ══ AREA CHAT OFFLINE (id interno «ricerca») ══════════════════════════════════════════════════ -->
       <section class="area" id="area-ricerca">
         <div class="chat-wrap">
           <div class="chat-top">
             <div class="scope" id="rc-scope"></div>
-            <div style="display:flex;gap:6px">
+            <div style="display:flex;gap:6px;align-items:center">
+              <div class="segmented" id="rc-mode" title="Come risponde il modello: sempre e solo in base ai documenti caricati">
+                <button data-mode="chat" class="active" title="Conversa, spiega, confronta e analizza, sempre in base ai documenti"><span class="ms">forum</span>Conversazione</button>
+                <button data-mode="fatti" title="Solo fatti testuali con file e pagina, nessuna analisi"><span class="ms">fact_check</span>Solo fatti</button>
+              </div>
+              <div class="segmented" id="rc-length" title="Lunghezza della risposta">
+                <button data-length="breve" title="Risposta breve: solo l'essenziale"><span class="ms">short_text</span>Breve</button>
+                <button data-length="media" class="active" title="Risposta di media lunghezza"><span class="ms">notes</span>Media</button>
+                <button data-length="lunga" title="Risposta lunga e dettagliata"><span class="ms">subject</span>Lunga</button>
+              </div>
+              <div class="segmented" id="rc-reasoning" title="Quanto ragiona il modello prima di rispondere: più ragionamento = più precisione ma più tempo">
+                <button data-reasoning="nessuno" class="active" title="Nessun ragionamento: risposta più rapida"><span class="ms">bolt</span>Rapido</button>
+                <button data-reasoning="medio" title="Ragionamento medio: più preciso, qualche minuto in più"><span class="ms">psychology</span>Ragiona</button>
+                <button data-reasoning="alto" title="Ragionamento approfondito: massima precisione, molto più lento"><span class="ms">neurology</span>A fondo</button>
+              </div>
               <button class="btn plain" id="rc-clear"><span class="ms">delete_sweep</span>Nuova conversazione</button>
             </div>
           </div>
+          <div class="rc-analysis hidden" id="rc-analysis"></div>
           <div class="chat-scroll" id="rc-scroll"><div class="chat-col" id="rc-messages"></div></div>
           <div class="composer-wrap">
             <div class="composer">
-              <textarea id="rc-input" rows="1" placeholder="Chiedi qualcosa sui documenti del fascicolo…"></textarea>
+              <textarea id="rc-input" rows="1" placeholder="Scrivi un messaggio: domande, analisi, riassunti, confronti sui documenti…"></textarea>
               <button class="send-btn" id="rc-send" disabled title="Invia (Invio)"><span class="ms">arrow_upward</span></button>
             </div>
-            <div class="composer-hint">Le risposte provengono solo dai documenti del fascicolo, con file e pagina per ogni dato. Invio per inviare, Maiusc+Invio per andare a capo.</div>
+            <div class="composer-hint">Risponde solo in base ai documenti del fascicolo, con file e pagina per ogni dato. Invio per inviare, Maiusc+Invio per andare a capo.</div>
           </div>
         </div>
       </section>

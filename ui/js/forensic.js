@@ -37,6 +37,14 @@ const FX = {
       const ic = cp.querySelector('.ms'); if (ic) { ic.textContent = 'check'; setTimeout(() => ic.textContent = 'content_copy', 1400); }
     });
     window.addEventListener('themechange', () => { if (this.view === 'graph') this.loadGraph(); });
+    // spunta dei documenti da analizzare
+    $('#fx-overview-body').addEventListener('change', (e) => {
+      const cb = e.target.closest('[data-pick]');
+      if (!cb) return;
+      this.sel = this.sel || new Set();
+      cb.checked ? this.sel.add(cb.dataset.pick) : this.sel.delete(cb.dataset.pick);
+      this.saveSel(); this.loadOverview();
+    });
   },
   debounced() { clearTimeout(this._t); this._t = setTimeout(() => this.loadOverview(), 600); },
 
@@ -75,19 +83,7 @@ const FX = {
     const jobCard = this.job ? `<div style="margin-bottom:16px">${progressBlock('fx-job', this.job.label, this.job.fraction, this.job.message || 'Avvio…',
         `<span class="pblock-actions"><button class="btn plain sm-btn" onclick="FT.showLog('${this.job.id}', 'Analisi forense')">${icon('receipt_long')}Log</button>
          <button class="btn plain sm-btn danger" onclick="FX.cancelJob()">${icon('stop_circle')}Interrompi</button></span>`)}</div>` : '';
-    let action = '';
-    if (!this.job) {
-      if (o.documenti_da_analizzare) {
-        action = `<div class="job-card"><div class="stat-ico c-purple" style="width:40px;height:40px;border-radius:10px;display:grid;place-items:center">${icon('neurology', 'lg')}</div>
-          <div class="grow"><div style="font-weight:600">${o.documenti_da_analizzare} ${o.documenti_da_analizzare === 1 ? 'documento da analizzare' : 'documenti da analizzare'}</div>
-          <div class="jc-msg">Estrazione di soggetti, relazioni e flussi con ${esc(FT.model || '')}, poi deduzioni incrociate con gli atti già analizzati. Può richiedere alcuni minuti per documento.</div></div>
-          <button class="btn primary lg" onclick="FX.analyze()">${icon('play_arrow')}Analizza</button></div>`;
-      } else if (o.documenti_in_lavorazione) {
-        action = `<div class="banner info">${icon('hourglass_top')}<div>${o.documenti_in_lavorazione} documenti in preparazione (conversione/OCR). Potrai analizzarli appena pronti.</div></div>`;
-      } else if (!FT.docs.length) {
-        action = `<div class="banner info">${icon('info')}<div>Il fascicolo è vuoto: trascina file o cartelle nella barra laterale per iniziare.</div></div>`;
-      }
-    }
+    const action = this.docPicker(o);
     const rep = o.storico.length ? o.storico.map((s, i) => `<div class="report-item ${i === 0 ? 'open' : ''}">
         <div class="report-head" onclick="this.parentElement.classList.toggle('open')">
           <span class="ms chev">chevron_right</span>
@@ -111,6 +107,76 @@ const FX = {
       ${o.storico.length ? `<h3 style="margin-bottom:10px">Report per atto</h3>${rep}` : (o.documenti_analizzati ? '' : (FT.docs.length && !this.job ? '' : ''))}`;
   },
 
+  // ── Scelta dei documenti da analizzare ───────────────────────────────────
+  selKey() { return `ft-fx-sel-${FT.fid}`; },
+  loadSel() {
+    try { return new Set(JSON.parse(localStorage.getItem(this.selKey()) || '[]')); } catch (e) { return new Set(); }
+  },
+  saveSel() { try { localStorage.setItem(this.selKey(), JSON.stringify([...this.sel])); } catch (e) { /* facoltativo */ } },
+  docPicker(o) {
+    const docs = FT.docs || [];
+    if (!docs.length) return `<div class="banner info">${icon('info')}<div>Il fascicolo è vuoto: trascina file o cartelle nella barra laterale per iniziare.</div></div>`;
+    if (!this.sel || this._selFid !== FT.fid) { this.sel = this.loadSel(); this._selFid = FT.fid; }
+    const pronto = d => ['pronto', 'avviso'].includes(d.stato);
+    const selezionabili = docs.filter(d => pronto(d) && !d.analizzato);
+    for (const id of [...this.sel]) if (!selezionabili.some(d => d.id === id)) this.sel.delete(id);   // già analizzati o rimossi
+    // stima dei tempi dalle analisi già fatte in questo fascicolo (secondi per carattere)
+    const fatti = (o.storico || []).filter(s => s.secondi && s.caratteri);
+    const sPerCar = fatti.length ? fatti.reduce((a, s) => a + s.secondi, 0) / fatti.reduce((a, s) => a + s.caratteri, 0) : null;
+    const durata = (sec) => sec < 90 ? `${Math.max(1, Math.round(sec))} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : `${(sec / 3600).toFixed(1).replace('.', ',')} ore`;
+    const selDocs = selezionabili.filter(d => this.sel.has(d.id));
+    const stima = sPerCar && selDocs.length ? durata(selDocs.reduce((a, d) => a + (d.caratteri || 0), 0) * sPerCar) : null;
+    const inCorso = this.job && this.job.docId;
+    const riga = (d) => {
+      const [cls, ic] = FT.docType(d.estensione);
+      const dim = [d.pagine ? `${d.pagine} pag.` : '', d.caratteri ? `${fmtInt(d.caratteri)} caratteri` : ''].filter(Boolean).join(' · ');
+      let stato, ctrl;
+      if (this.job && inCorso === d.id) {
+        ctrl = `<span class="spinner" style="width:16px;height:16px"></span>`;
+        stato = `<span class="pick-state c-purple">In analisi…</span>`;
+      } else if (d.analizzato) {
+        ctrl = `<span class="ms fill pick-done" title="Già analizzato">check_circle</span>`;
+        stato = `<span class="pick-state c-green">${d.analisi_avviso ? esc(d.analisi_avviso) : `Analizzato${d.analizzato_il ? ' il ' + esc(d.analizzato_il) : ''}`}</span>`;
+      } else if (!pronto(d)) {
+        ctrl = `<span class="ms pick-wait" title="In preparazione">hourglass_top</span>`;
+        stato = `<span class="pick-state faint">${d.stato === 'errore' ? 'Errore di acquisizione' : 'In preparazione (conversione/OCR)'}</span>`;
+      } else {
+        ctrl = `<input type="checkbox" class="pick-cb" data-pick="${esc(d.id)}" ${this.sel.has(d.id) ? 'checked' : ''} ${this.job ? 'disabled' : ''}>`;
+        stato = `<span class="pick-state faint">Da analizzare${sPerCar && d.caratteri ? ` · ≈ ${durata(d.caratteri * sPerCar)}` : ''}</span>`;
+      }
+      return `<label class="pick-row ${d.analizzato ? 'done' : ''} ${this.sel.has(d.id) ? 'sel' : ''}">
+        <span class="pick-ctrl">${ctrl}</span>
+        <span class="doc-ico ${cls}" style="width:28px;height:28px">${icon(ic)}</span>
+        <span class="grow" style="min-width:0"><span class="pick-name" title="${esc(d.nome)}">${esc(d.nome)}</span>
+        <span class="pick-meta">${dim}</span></span>${stato}</label>`;
+    };
+    const nFatti = docs.filter(d => d.analizzato).length;
+    return `<div class="pick-card">
+      <div class="pick-head">
+        <div class="grow"><div style="font-weight:600">Documenti da analizzare</div>
+          <div class="jc-msg">${nFatti} di ${docs.length} già analizzati. Spunta i documenti da analizzare ora: gli altri potrai analizzarli in un secondo momento.</div></div>
+        ${selezionabili.length && !this.job ? `<button class="btn plain sm-btn" onclick="FX.pickAll(true)">Seleziona tutti</button>
+          <button class="btn plain sm-btn" onclick="FX.pickAll(false)">Nessuno</button>` : ''}
+      </div>
+      <div class="pick-list">${docs.map(riga).join('')}</div>
+      ${!this.job && selezionabili.length ? `<div class="pick-foot">
+        <span class="faint">${selDocs.length ? `${selDocs.length} ${selDocs.length === 1 ? 'documento selezionato' : 'documenti selezionati'}${stima ? ` · tempo stimato ≈ ${stima}` : ''}` : 'Nessun documento selezionato'}</span>
+        <button class="btn primary" ${selDocs.length ? '' : 'disabled'} onclick="FX.analyzeSelected()">${icon('play_arrow')}Analizza ${selDocs.length ? `${selDocs.length === 1 ? 'il documento selezionato' : `i ${selDocs.length} selezionati`}` : ''}</button>
+      </div>` : ''}
+      ${!selezionabili.length && !this.job && nFatti === docs.length ? `<div class="pick-foot"><span class="faint">${icon('task_alt', 'sm')} Tutti i documenti del fascicolo sono stati analizzati.</span></div>` : ''}
+    </div>`;
+  },
+  pickAll(on) {
+    const docs = (FT.docs || []).filter(d => ['pronto', 'avviso'].includes(d.stato) && !d.analizzato);
+    this.sel = on ? new Set(docs.map(d => d.id)) : new Set();
+    this.saveSel(); this.loadOverview();
+  },
+  analyzeSelected() {
+    const ids = [...(this.sel || [])];
+    if (!ids.length) return FT.toast('Seleziona almeno un documento', 'info');
+    this.analyze(ids);
+  },
+
   async analyze(docIds) {
     try {
       const r = await FT.api(`/api/forensic/${FT.fid}/analyze`, { body: { model: FT.model, doc_ids: docIds } });
@@ -120,9 +186,17 @@ const FX = {
         progress: (ev) => {
           this.job.fraction = ev.fraction; this.job.message = ev.message;
           setProgress($('#fx-job'), ev.fraction, ev.message);
+          if (ev.doc_id && ev.doc_id !== this.job.docId) { this.job.docId = ev.doc_id; FT.refreshDocs().then(() => this.loadOverview()); }
         },
+        docs_changed: () => { FT.refreshDocs().then(() => this.loadOverview()); },
         fatal_error: (ev) => FT.toast('Analisi interrotta: ' + ev.message, 'error', 8000),
-      }, () => { this.job = null; FT.refreshDocs(); this.loadOverview(); FT.toast('Analisi forense completata', 'check_circle'); });
+      }, () => {
+        this.job = null;
+        for (const id of docIds || []) this.sel?.delete(id);
+        this.saveSel();
+        FT.refreshDocs().then(() => this.loadOverview());
+        FT.toast('Analisi forense completata', 'check_circle');
+      });
     } catch (e) { FT.toast(e.message, 'error'); }
   },
   cancelJob() { if (this.job?.stream) this.job.stream.cancel(); },

@@ -40,7 +40,7 @@ salvato su disco e riapribile.
 6. **Nessuna risorsa da internet a runtime** (niente CDN, niente Google Fonts).
 7. **Fascicoli persistenti** su disco.
 8. **Ricerca**: ibrida (significato + parole esatte) con citazioni “File X, pagina N”.
-9. **Modello predefinito automatico in base alla RAM** (16 GB → qwen2.5:7b; ≥30 GB → qwen2.5:14b; meno → llama3.2:3b),
+9. **Modello predefinito automatico in base alla RAM** (≥15 GB → gemma4:12b; ≥12 GB → qwen3.5:9b; meno → llama3.2:3b),
    sempre modificabile dall'utente. Contesto (`num_ctx`) ridotto per evitare swap.
 10. **Uso personale/interno**: app non firmata con Developer ID (firma ad-hoc), licenze AGPL (Ghostscript, PyMuPDF) accettate.
 11. **Nome**: “Forensic Tools”. Icona: `build/icon-source.png` (valigetta + lente con impronta, fornita dall'utente).
@@ -107,7 +107,7 @@ Forensic Tools.app/Contents/
     ├── runtime/arm64/python/    Python 3.11 portatile con site-packages installati
     ├── runtime/arm64/tools/     bin/{tesseract,gs} lib/*.dylib share/{tessdata,ghostscript}
     ├── ollama/                  contenuto di lib/Ollama.app/Contents/Resources (binario `ollama` + librerie)
-    └── models/                  blobs/ manifests/ (qwen2.5:14b, qwen2.5:7b, llama3.2:3b, embeddinggemma)
+    └── models/                  blobs/ manifests/ (gemma4:12b, qwen3.5:9b, llama3.2:3b, embeddinggemma)
 ```
 
 `server/runtime.py` riconosce il bundle se `APP_DIR.name == "app"` e `Resources/runtime` esiste; in sviluppo
@@ -168,10 +168,11 @@ ripiega su `~/.ft-build/tools-arm64` e su `lib/Ollama.app/...` e `models/` del r
 - Variabili: `OLLAMA_MODELS=<Resources>/models`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=2`
   (chat + embedding), `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_KEEP_ALIVE=15m`.
   Log in `~/Library/Logs/Forensic Tools/ollama.log`. Il processo viene chiuso all'uscita (`atexit`).
-- Modelli: `qwen2.5:14b`, `qwen2.5:7b`, `llama3.2:3b`, **`embeddinggemma`** (embedding multilingue, ~620 MB,
+- Modelli: `gemma4:12b` (predefinito, runner MLX, nvfp4), `qwen3.5:9b`, `llama3.2:3b`, **`embeddinggemma`** (embedding multilingue, ~620 MB,
   scaricato con `OLLAMA_MODELS=$PWD/models ollama pull embeddinggemma` usando il binario incluso).
 - Prefissi embeddinggemma: documenti `"title: none | text: …"`, query `"task: search result | query: …"`.
-- `runtime.context_budget(model)`: 14b → 8192 (16384 con ≥30 GB); 7b → 12288 (8192 sotto 14 GB); altri 8192.
+- `runtime.context_budget(model)`: gemma4/qwen3.5 → 8192 (16384 con ≥24 GB); altri 8192. `runtime.chat_extra(model)` passa
+  `think=False` ai modelli con capacità «thinking» (letta da `/api/show`).
 
 ### 3.5b Portabilità (verificata) e requisiti del Mac di destinazione
 
@@ -269,21 +270,103 @@ documenti con la stessa sorgente, li elabora in sequenza ed emette `docs_changed
   dentro una singola pagina** (così la citazione di pagina è esatta).
 - Embedding a lotti da 24 via `client.embed(model="embeddinggemma")`; senza modello di embedding resta solo la
   ricerca per parole (`semantico=False` sul documento).
-- `search(fid, query, k, doc_ids, per_doc=3)`: FTS5 (`bm25`, top 60, query OR di termini senza stopword italiane)
-  + coseno sugli embedding (top 60) fusi con **Reciprocal Rank Fusion** (k=60); massimo 3 passaggi per documento,
-  per favorire l'incrocio fra documenti. Matrice embedding in cache per fascicolo (invalidata dal mtime del db).
+- `search(fid, query, k=10, doc_ids, per_doc=5, termini, min_k=3)` (rifatta dopo le prove con l'utente):
+  - FTS5 `bm25` top 80 su domanda + termini: ogni parola anche **per radice** (`_stem`: «acquisito» → `"acquis"*`,
+    trova acquisizione/acquisto); senza stopword italiane.
+  - **Correzione dei nomi** (`correggi`): parole della domanda assenti dall'indice → parola più simile del
+    vocabolario FTS (`fts5vocab`, `difflib` cutoff 0.8; «mannelli» → «manelli»). Le forme corrette si
+    **aggiungono** alla ricerca, non sostituiscono (altrimenti «soldi» diventerebbe «soli»).
+  - coseno embedding top 80 (peso RRF 1.2), fusione RRF k=60.
+  - **Numero di passaggi variabile**: oltre i primi 3, si tiene un passaggio solo se il coseno è entro
+    `SOGLIA_SIM=0.12` dal migliore o se è tra i primi 5 per parole chiave. Prima erano sempre 12: l'utente
+    lo ha notato («perché sempre 12 passaggi?») e il rumore peggiorava le risposte.
+  - passaggi consecutivi della stessa pagina vengono **uniti** (`_unisci`, toglie la sovrapposizione).
 - `answer_job(job_id, fid, domanda, model, doc_ids)`:
-  - per le domande brevi di continuazione, la query di ricerca include la domanda precedente;
-  - `k` dipende dal contesto disponibile (4–12 passaggi);
-  - emette `sources` (lista passaggi), poi `token` in streaming, infine `done` con `text` già convertito;
-  - prompt di sistema: **solo fatti dai passaggi**, niente analisi/deduzioni/ipotesi/commenti/consigli, incrocio fra
-    documenti, valori discordanti riportati entrambi, citazione `[n]` dopo ogni dato, se manca rispondere solo
-    “Nei documenti caricati non risulta …”, testo semplice senza titoli né riepiloghi;
-  - `temperature=0`, `num_predict=1200`, ultimi 4 messaggi come storia;
-  - **post-elaborazione deterministica** `cita(testo, fonti)`: `[1]`, `[2][4]`, `[1, 2]` →
-    `(File <nome>, pagina N; File <nome>, foglio «X»)`. Il modello non scrive mai nomi di file: li inserisce il server.
+  - `riformula()`: chiamata JSON breve al modello → domanda autonoma (risolve «l'ha acquisita?» e le correzioni
+    dell'utente) + 3–8 termini di ricerca con sinonimi giuridico-societari;
+  - `k = clamp(4, 10, budget_chars // 2200)`;
+  - storia passata **dentro il messaggio utente** come “CONVERSAZIONE PRECEDENTE (può contenere errori)”, senza
+    citazioni; più “(Domanda completa: …)” e le eventuali correzioni dei nomi;
+  - prompt di sistema (`SYSTEM`, 10 regole): leggere tutti i passaggi; se «quando» la risposta inizia con la data;
+    se il fatto non esiste con quel nome riportare i fatti equivalenti in ordine cronologico e dirlo; **ogni data o
+    importo va preso dal passaggio che lo riferisce a quel fatto**; `[n]` dopo ogni dato; niente analisi;
+  - `temperature=0`, `num_predict=1200`, `think=False` per i modelli con capacità «thinking» (`runtime.chat_extra`);
+  - post-elaborazione deterministica `cita()`: `[n]` → `(File <nome>, pagina N)`;
+  - **citazioni letterali** `estrai_citazioni(grezzo, fonti)`: per ogni affermazione (testo prima di ogni gruppo
+    `[n]`) si sceglie nel passaggio n la frase (o due frasi consecutive, con penalità) che condivide più date/importi
+    (peso 3), nomi propri (2) e parole (1, per radice); soglia 2. Risultato: per ogni fonte citata
+    `{riferimento, doc_id, pagina, citazioni:[frasi esatte]}` → evento `done.citazioni` e salvato nel messaggio.
+    Le frasi sono copiate dal documento, quindi non possono essere inventate dal modello.
   - Se non trova passaggi risponde senza chiamare il modello.
-- Storia in `ricerca.json` (`{"messaggi":[{role, content, fonti?, modello?, secondi?}]}`).
+- Storia in `ricerca.json` (`{"messaggi":[{role, content, fonti?, citazioni?, modello?, secondi?}]}`).
+
+### 4.5b Scelta del modello (prove sulle domande reali dell'utente, novembre 2026)
+Banco di prova: fascicolo reale di 10 documenti; 17 domande con fatti attesi verificati leggendo gli atti (semplici,
+conversazione con domande di seguito, refusi nei nomi, incrociate, trabocchetto) + 12 domande nuove di controllo.
+| Modello | Fatti corretti | s/domanda | Note |
+|---|---|---|---|
+| gemma4:12b | 27/29, poi 29/29 dopo la regola 3 del prompt; 21/21 sul set di controllo | ~30 | **mai** date o cariche attribuite al fatto sbagliato; prudente |
+| qwen3.5:9b | 27/29 | ~21 | più rapido ma attribuisce date del Prato ad Alpha, cariche sbagliate |
+| qwen2.5:14b | 9/11 (set ridotto) | ~55 | vecchio (2024), swap su 16 GB, inventava dettagli («Mario Politano») → rimosso |
+| qwen2.5:7b | — | — | stessa generazione, rimosso |
+Il punteggio per parole chiave non basta: le risposte vanno lette, perché l'errore pericoloso in ambito forense è il
+dato vero attribuito al fatto sbagliato. Gli script di prova sono descritti in §9.
+
+### 4.5c Suggerimento sotto «non risulta» (richiesta dell'utente)
+Se la risposta contiene «non risulta/non sono presenti…», `avviso_non_risulta()` aggiunge un avviso (campo `avviso`
+del messaggio, banner arancione con icona `spellcheck`): «Forse intendevi «Manelli» (hai scritto «mannelli»)» solo per
+correzioni che negli atti sono **nomi propri** (`_nome_proprio`: la parola compare con l'iniziale maiuscola), elenco
+delle parole della domanda assenti da tutti i documenti (`parole_assenti`), invito a controllare nomi/sigle/date o a
+usare un sinonimo.
+
+### 4.5d Lezioni dai documenti reali (visure CCIAA, atti registrati, bilanci depositati — 3.447 pagine)
+Prove fatte con le raccolte reali dell'utente («PDF per IA»: CCIAA Tutte, Atti Registrati Tutti, Bilanci). Esito
+finale su Gemma 4 12B: 19/19 fatti corretti sui documenti grezzi; sulle relazioni 25/29 e 20/21 al punteggio
+automatico, quasi tutti falsi allarmi (date in altro formato). Unico errore residuo noto: «quando avviene
+l'acquisizione di Alpha?» → «non risulta» (il modello si irrigidisce sulla parola; la domanda successiva funziona).
+- **OCR (core/ocr_processor.py)**: `skip_text` di ocrmypdf saltava le **scansioni con timbro digitale** del Registro
+  Imprese (testo vero «Archivio Ufficiale delle C.C.I.A.A.» sopra un'immagine): ~630 pagine illeggibili, anche in
+  Pdf50 originale. Ora `pagine_da_ocr()` sceglie le pagine: < 40 caratteri, oppure immagine ≥ 50% della pagina con
+  < 1.500 caratteri, oppure `testo_illeggibile()` (font con codifica errata, es. «VFDGt HQWUR» = «scad. entro»:
+  poche stopword o molti token misti). OCR **forzato solo su quelle pagine** (`force_ocr=True, pages=…`).
+- **Avanzamento OCR reale**: plugin `core/ocr_progress.py` (hook `get_progressbar_class`, caricato per **nome di
+  modulo** `core.ocr_progress`, non per percorso: altrimenti è un'altra copia del modulo e la callback non arriva)
+  → «OCR italiano · pagina x di y» nel fascicolo e nell'area PDF. `OMP_THREAD_LIMIT=1`.
+- **Avvisi**: «PDF non leggibile in N pagine su M … OCR italiano in corso con il motore di Pdf50» (log warning),
+  «✓ OCR completato» / «✗ OCR non riuscito»; meta del documento `pagine_ocr` → «OCR su N pag.» nella barra laterale.
+- **Barra per documento**: `meta.json` ha `progresso` (0..1) aggiornato da pipeline e indicizzazione; la barra
+  laterale mostra messaggio + percentuale + barra sottile e si aggiorna ogni 1,5 s finché un documento non è pronto,
+  anche se il lavoro è partito da un altro processo.
+- **Parole spezzate** a fine riga negli atti OCR («DI-\nLETTANTISTICA», «Regi- stro») ricomposte da `_ricomponi()`
+  prima dell'indicizzazione.
+- **Soggetto del brano**: ogni brano di una pagina con **timbro ufficiale** del Registro Imprese inizia con
+  `⟦RAGIONE SOCIALE · C.F. …⟧` (`_TIMBRI`: «estratto dal Registro Imprese in data … / NOME / Codice Fiscale …»,
+  «Bilancio aggiornato al … / NOME / Codice fiscale: …», «ID: … / data / NOME SPA» degli atti; nome anche su due
+  righe; ragione sociale pulita da `mappa_codici_fiscali()`). **Mai dal testo libero**: nelle relazioni il primo
+  codice fiscale citato non è il soggetto (prova fallita: il modello rispondeva «non risulta»). Le citazioni
+  tolgono l'intestazione; il prompt spiega che indica la società della pagina.
+- **Dizionario** `_SINONIMI` ricavato dalle diciture reali (cariche: «NOMINA CARICA E/O QUALIFICA», «CESSAZIONE
+  DALLA CARICA», «POTERI ATTRIBUITI», «institore»; soci: «comunicazione elenco soci», «trasferimento ed altre
+  operazioni su quote»; bilancio: «Totale valore della produzione», «Utile (perdita) dell'esercizio», «esigibili
+  oltre l'esercizio successivo», «Lettera di Patronage», «Dati sull'occupazione»; tribunale; PEC; rating…).
+  Radice con `$` = parola esatta. Attenzione alle radici ambigue (errori trovati: «cost» prendeva «costituzione»,
+  «soci» prendeva «società», «controll» sia partecipazioni sia sindaci, «certific» la revisione).
+  `espansioni()` prende un termine per gruppo a giro, massimo 8. Le espansioni vanno in una **lista FTS separata
+  con peso 0,6** (mescolate alla domanda la coprivano) e nella seconda interrogazione per significato.
+  Glossario delle diciture anche nel prompt `RIFORMULA`.
+- **Situazione attuale** («oggi», «attuale», «in carica»…): lista FTS che premia le pagine di riepilogo delle visure
+  («DATI ANAGRAFICI», «impresa in cifre», «elenco amministratori»…) con i nomi della domanda; regola 11 del prompt
+  (dato più recente con data di ciascuna fonte, i vecchi come precedenti).
+- **Seconda lettura**: se la risposta è «non risulta» ma i passaggi contengono nomi propri della domanda, il modello
+  rilegge con `RILETTURA`; si tiene la nuova risposta solo se contiene riferimenti [n].
+- **Nomi storpiati dal modello** («Humaniva» per «Humanativa»): `correggi_nomi_risposta()` sostituisce le parole con
+  iniziale maiuscola assenti dal vocabolario con il nome proprio quasi identico degli atti (difflib ≥ 0,85).
+- **Colonne dei prospetti di bilancio** (regola 12 del prompt): prima colonna = esercizio del bilancio, seconda =
+  esercizio precedente. Senza la regola il modello attribuiva al 2025 il valore del 2024 (errore trovato sui debiti
+  tributari di Alpha). Batteria «erario / variazioni / trust / sintesi CMC-Manelli»: 10 risposte su 11 corrette dopo
+  la regola; la sintesi è corretta ma incompleta (6 passaggi letti per volta).
+- Tempi misurati (M1 Pro 16 GB): acquisizione di 3.447 pagine con ~700 pagine di OCR in 25,7 min; ~11k brani;
+  reindicizzazione ~9 min; risposta ~35–40 s.
 
 ### 4.6 `server/pdf_area.py` — motore Pdf50
 Generato copiando **letteralmente** da Pdf50 `app.py` le funzioni `_convert_and_ocr`, `_save_or_split`,
@@ -428,7 +511,10 @@ Salvataggio; barra, file corrente, log) → risultato (statistiche, parti, error
 ### 6.4 Area Ricerca (`ui/js/ricerca.js`, oggetto `RC`)
 Colonna centrale di 820 px stile chat. Stato iniziale: icona, titolo, frase e suggerimenti di domande. Messaggi
 dell'utente in bolle blu a destra; risposta con avatar, testo markdown semplice, riferimenti “(File …, pagina …)”
-resi come chip cliccabili che aprono il visualizzatore alla pagina; sotto, “Fonti consultate” comprimibile
+resi come chip cliccabili che aprono il visualizzatore alla pagina; sotto, **“Da dove proviene la risposta”**: per
+ogni fonte citata un riquadro con bordo accento, il riferimento cliccabile (apre il documento alla pagina con la
+frase evidenziata) e **tutte** le frasi letterali tra «virgolette» (selezionabili); poi riga meta con pulsante
+**Copia** (copia risposta + citazioni, testo semplice e HTML) e modello/tempo; poi “Fonti consultate” comprimibile
 (numero, documento, etichetta pagina, estratto). Composer in basso arrotondato con textarea che cresce, invio
 con Invio, a capo con Maiusc+Invio, pulsante invia/stop. Barra superiore con l'ambito (“N documenti indicizzati”)
 e “Nuova conversazione”. Avviso se nessun documento è indicizzato.
@@ -512,3 +598,9 @@ export DYLD_FALLBACK_LIBRARY_PATH=$HOME/.ft-build/tools-arm64/lib:/usr/lib
 ```
 Smoke test senza interfaccia: creare un fascicolo con `create_app().test_client()`, `POST /api/fascicoli/<fid>/documenti`
 con alcuni file, attendere che `jobs.active(fid)` sia vuoto, poi `POST /api/ricerca/<fid>/ask` e leggere l'evento `done`.
+
+Valutazione della Ricerca (metodo usato in §4.5b; le domande contengono dati del fascicolo, quindi **non** stanno nel
+repository): copiare il fascicolo in un fid temporaneo, per ogni domanda `jobs.create` + `search.answer_job(...)` in
+sequenza (le domande di una conversazione condividono la storia, le altre la azzerano), confrontare `done.text` con i
+fatti attesi (alternative accettabili) e con il testo dei passaggi `sources` per distinguere errori di ricerca da errori
+del modello; un modello alla volta (in 16 GB due modelli non stanno insieme in GPU). Leggere sempre le risposte.

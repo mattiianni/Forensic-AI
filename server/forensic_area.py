@@ -116,7 +116,9 @@ def _analizza_job(job_id: str, fid: str, doc_ids: list[str], model: str):
                                     "caratteri": len(testo), "secondi": round(time.time() - t0),
                                     "modello": model, "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M")})
         _salva_stato(fid, stato)
-        store.update_doc(fid, doc_id, analizzato=True)
+        store.update_doc(fid, doc_id, analizzato=True, analizzato_il=datetime.now().strftime("%d/%m/%Y %H:%M"),
+                         analisi_secondi=round(time.time() - t0),
+                         analisi_avviso="Analisi incompleta: vedi il log" if deduzione.startswith("Errore") else None)
         if deduzione.startswith("Errore"):
             jobs.log(job_id, f"  ✗ {deduzione[:300]}", "error")
         else:
@@ -156,7 +158,7 @@ def reset(fid):
     import shutil
     shutil.rmtree(store.fdir(fid) / "forensic" / "estrazioni", ignore_errors=True)
     for d in store.list_docs(fid):
-        store.update_doc(fid, d["id"], analizzato=False)
+        store.update_doc(fid, d["id"], analizzato=False, analizzato_il=None, analisi_secondi=None, analisi_avviso=None)
     invalida(fid)
     return jsonify({"ok": True})
 
@@ -244,7 +246,8 @@ QUADRO COMPLESSIVO DELLA RETE D'INDAGINE:
     opts = {"temperature": 0.1, "num_ctx": runtime.context_budget(model), "num_predict": 1500}
     parti = []
     t0 = time.time()
-    for chunk in runtime.client().chat(model=model, messages=messaggi, stream=True, options=opts):
+    for chunk in runtime.client().chat(model=model, messages=messaggi, stream=True, options=opts,
+                                      **runtime.chat_extra(model)):
         if jobs.is_cancelled(job_id):
             break
         msg = getattr(chunk, "message", None) or chunk.get("message", {})

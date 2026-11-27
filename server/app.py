@@ -6,7 +6,7 @@ import subprocess
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
-from server import forensic_area, jobs, pipeline, runtime, search, store
+from server import analisi, eventi, forensic_area, jobs, pipeline, riassunti, runtime, search, store
 from server.pdf_area import bp as pdf_bp
 
 UI_DIR = runtime.APP_DIR / "ui"
@@ -161,6 +161,31 @@ def create_app() -> Flask:
             return jsonify({"ok": True})
         return jsonify({"messaggi": search.history(fid)})
 
+    @app.route("/api/ricerca/<fid>/eventi", methods=["GET", "POST"])
+    def ricerca_eventi(fid):
+        """Indice degli eventi con data (cronologie): stato e costruzione (veloce, senza modello)."""
+        if request.method == "POST":
+            job_id = jobs.create("eventi", label="Indice degli eventi", fid=fid)
+            jobs.run(job_id, eventi.costruisci, fid, None)
+            return jsonify({"job_id": job_id})
+        return jsonify(eventi.stato(fid))
+
+    @app.route("/api/ricerca/<fid>/riassunti", methods=["GET", "POST"])
+    def ricerca_riassunti(fid):
+        """Indice di riassunti: stato e costruzione (lunga, interrompibile, riprende dai punti di ripristino)."""
+        if request.method == "POST":
+            data = request.get_json() or {}
+            model = data.get("model") or runtime.recommended_model(runtime.installed_models())
+            job_id = jobs.create("riassunti", label="Indice di riassunti", fid=fid)
+            jobs.run(job_id, riassunti.costruisci, fid, model, None)
+            return jsonify({"job_id": job_id})
+        return jsonify(riassunti.stato(fid))
+
+    @app.route("/api/ricerca/<fid>/analisi")
+    def ricerca_analisi(fid):
+        """Analisi preliminare: dimensione, copertura per risposta, stima dei tempi dell'indice."""
+        return jsonify(analisi.analizza(fid))
+
     @app.route("/api/ricerca/<fid>/ask", methods=["POST"])
     def ricerca_ask(fid):
         data = request.get_json() or {}
@@ -168,8 +193,11 @@ def create_app() -> Flask:
         if not domanda:
             return jsonify({"error": "Domanda vuota"}), 400
         model = data.get("model") or runtime.recommended_model(runtime.installed_models())
-        job_id = jobs.create("ricerca", label="Ricerca nei documenti", fid=fid)
-        jobs.run(job_id, search.answer_job, fid, domanda, model, data.get("doc_ids") or None)
+        job_id = jobs.create("ricerca", label="Chat Offline", fid=fid)
+        modo = "fatti" if data.get("mode") == "fatti" else "chat"
+        lung = data.get("length") if data.get("length") in ("breve", "media", "lunga") else "media"
+        ragi = data.get("reasoning") if data.get("reasoning") in ("nessuno", "medio", "alto") else "nessuno"
+        jobs.run(job_id, search.answer_job, fid, domanda, model, data.get("doc_ids") or None, modo, lung, ragi)
         return jsonify({"job_id": job_id})
 
     @app.route("/api/ricerca/<fid>/cerca", methods=["POST"])

@@ -37,6 +37,7 @@ grafo.html
 models/
 wheels/
 lib/Ollama.app/
+lib/ollama/
 .venv
 .venv_*/
 
